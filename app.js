@@ -104,7 +104,7 @@ function renderDashboard() {
 
 function status(id, message, isError = false) {
   const el = $(id);
-  el.textContent = message;
+  el.textContent = isError ? String(message).replace(/Invalid login credentials/gi,'E-mail ou senha incorretos').replace(/Failed to fetch|NetworkError when attempting to fetch resource/gi,'Não foi possível conectar ao servidor. Verifique a internet e tente novamente.').replace(/Email rate limit exceeded/gi,'Limite de solicitações de e-mail atingido. Aguarde antes de tentar novamente.') : message;
   el.className = isError ? 'error' : 'success';
 }
 
@@ -414,17 +414,19 @@ async function loadInvoices() {
     paymentAccount.append(option);
   }
   if (cachedAccounts.some(a => a.id === previousAccount && a.ativa)) paymentAccount.value = previousAccount;
+  const invoiceTable=document.createElement('table');invoiceTable.className='invoice-table';
+  const invoiceHead=invoiceTable.createTHead().insertRow();for(const label of ['Mês','Cartão','Fatura','Pago','Restante','Situação','Ações']){const th=document.createElement('th');th.textContent=label;invoiceHead.append(th);}
+  const invoiceBody=invoiceTable.createTBody();host.append(invoiceTable);
   let outstandingInvoices = 0;
   for (const [key, items] of [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const [month, cardId] = key.split('|');
     const card = cachedCards.find(c => c.id === cardId);
-    const heading = document.createElement('h3');
     const totalCents = items.reduce((sum, item) => sum + Math.round(Number(item.part.valor) * 100), 0);
     const paidCents = payments.filter(p => p.cartao_id === cardId && p.competencia.slice(0, 7) === month)
       .reduce((sum, payment) => sum + Math.round(Number(payment.valor) * 100), 0);
     const remainingCents = totalCents - paidCents;
     if (remainingCents > 0) { dashboardInvoices.push({month,remainingCents}); dashboardInvoiceTotalCents += remainingCents; }
-    heading.textContent = `${card?.nome || 'Cartão'} — ${monthLabel(month + '-01')} — ${money(totalCents / 100)} — ${remainingCents <= 0 ? 'PAGA' : paidCents > 0 ? 'PARCIALMENTE PAGA' : 'PENDENTE'}`;
+
     if (remainingCents > 0 && card?.ativo) {
       outstandingInvoices++;
       const option = document.createElement('option');
@@ -434,7 +436,14 @@ async function loadInvoices() {
       option.textContent = `${card.nome} — ${monthLabel(month + '-01')} — falta ${money(remainingCents / 100)}`;
       paymentPicker.append(option);
     }
-    host.append(heading);
+    const row=invoiceBody.insertRow();
+    const state=remainingCents<=0?'Paga':paidCents>0?'Parcial':'Pendente';
+    for(const [value,cls] of [[monthLabel(month+'-01'),''],[card?.nome||'Cartão',''],[money(totalCents/100),'amount'],[money(paidCents/100),'amount invoice-paid'],[money(remainingCents/100),'amount'],[state,remainingCents<=0?'balance-positive':'']]){const td=row.insertCell();td.textContent=value;td.className=cls;}
+    const actions=row.insertCell();const toggle=document.createElement('button');toggle.type='button';toggle.className='secondary';toggle.textContent='Parcelas';toggle.setAttribute('aria-expanded','false');actions.append(toggle);
+    const detail=invoiceBody.insertRow();detail.className='invoice-detail';detail.hidden=true;const detailCell=detail.insertCell();detailCell.colSpan=7;
+    toggle.onclick=()=>{detail.hidden=!detail.hidden;toggle.setAttribute('aria-expanded',String(!detail.hidden));};
+    if(remainingCents>0&&card?.ativo){const pay=document.createElement('button');pay.type='button';pay.textContent='Pagar';pay.style.marginLeft='4px';pay.onclick=()=>{if($('payment-form').hidden)return;paymentPicker.value=`${cardId}|${month}-01`;paymentPicker.dispatchEvent(new Event('change'));$('payment-form').scrollIntoView({block:'center'});$('payment-account').focus({preventScroll:true});};actions.append(pay);}
+
     const table = document.createElement('table');
     const head = document.createElement('tr');
     for (const title of ['Compra', 'Parcela', 'Valor']) {
@@ -449,13 +458,7 @@ async function loadInvoices() {
       }
       tbody.append(row);
     }
-    table.append(tbody); host.append(table);
-    const summary = document.createElement('p');
-    summary.className = 'note';
-    const paidSpan = document.createElement('span'); paidSpan.className = 'invoice-paid'; paidSpan.textContent = `Pago: ${money(paidCents / 100)}`;
-    const remainingSpan = document.createElement('span'); remainingSpan.textContent = ` · Restante: ${money(remainingCents / 100)}`;
-    summary.append(paidSpan,remainingSpan);
-    host.append(summary);
+    table.append(tbody); detailCell.append(table);
   }
   if ([...paymentPicker.options].some(o => o.value === previousInvoice)) paymentPicker.value = previousInvoice;
   $('payment-form').hidden = !outstandingInvoices || !paymentAccount.options.length;
@@ -514,8 +517,8 @@ $('payment-form').addEventListener('submit', async event => {
   if (!cachedAccounts.some(a => a.id === accountId && a.ativa)) {
     status('payment-status', 'Escolha uma conta bancária ativa.', true); return;
   }
-  if (!Number.isFinite(amount) || amountCents <= 0 || Math.abs(amount * 100 - amountCents) > 1e-7 || amountCents > remainingCents) {
-    status('payment-status', 'Valor inválido ou superior ao saldo da fatura.', true); return;
+  if (!Number.isFinite(amount) || amountCents <= 0 || Math.abs(amount * 100 - amountCents) > 1e-7 || amountCents !== remainingCents) {
+    status('payment-status', 'O pagamento deve corresponder ao saldo integral da fatura.', true); return;
   }
   const date = $('payment-date').value;
   if (!date) { status('payment-status', 'Informe a data do pagamento.', true); return; }
